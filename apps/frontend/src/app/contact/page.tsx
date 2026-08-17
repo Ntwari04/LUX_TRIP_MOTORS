@@ -8,7 +8,7 @@ export default function ContactPage() {
       <p className="text-xs font-semibold uppercase tracking-[0.3em] text-brand-700">Contact</p>
       <h1 className="mt-3 text-3xl font-bold text-gray-900 sm:text-4xl">Get in touch</h1>
       <p className="mt-6 text-gray-600">
-        Questions about a booking, a car, or anything else — reach out and we'll help.
+        Questions about a booking, a car, or anything else — reach out and we&apos;ll help.
       </p>
 
       <div className="mt-10 grid grid-cols-1 gap-4 sm:grid-cols-3">

@@ -1,0 +1,133 @@
+name: CI
+
+# ---------------------------------------------------------------------------
+# Triggers: every push and PR into main or develop, plus an on-demand button
+# in the Actions tab for re-running without a new commit.
+# ---------------------------------------------------------------------------
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+  workflow_dispatch:
+
+# Cancel a still-running CI run for the same branch/PR when a newer commit
+# lands, so runners aren't spent on outdated code.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Least-privilege default: this workflow only reads the repo, it never
+# writes back to it or to any GitHub API resource.
+permissions:
+  contents: read
+
+env:
+  # Consumed by `prisma generate` (schema.prisma reads it via env()) and,
+  # once wired up, by the backend/Supabase/payment-provider code paths.
+  # None of these need to point at real infrastructure for CI — lint,
+  # typecheck, build and the Playwright smoke tests never make outbound
+  # calls to Postgres/Supabase/Flutterwave/MTN — but they must be *set* to
+  # something so Prisma's env() validation and Next.js's build-time
+  # inlining of NEXT_PUBLIC_* vars don't fail on missing values.
+  DATABASE_URL: ${{ secrets.DATABASE_URL }}
+  NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+  NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
+  SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+  FLUTTERWAVE_SECRET_KEY: ${{ secrets.FLUTTERWAVE_SECRET_KEY }}
+  MTN_MOMO_API_KEY: ${{ secrets.MTN_MOMO_API_KEY }}
+
+jobs:
+  ci:
+    name: Lint, typecheck, build & e2e
+    runs-on: ubuntu-latest
+
+    steps:
+      # -----------------------------------------------------------------
+      # 1. Checkout the repository at the triggering commit.
+      # -----------------------------------------------------------------
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      # -----------------------------------------------------------------
+      # 2. Install pnpm (this repo's package manager — see the
+      #    `packageManager` field in package.json, auto-detected here)
+      #    and Node.js 22 in one step, with the pnpm store cached and
+      #    keyed off pnpm-lock.yaml for fast, reproducible installs.
+      #    `install: false` because we run the install ourselves next,
+      #    with an explicit --frozen-lockfile for reproducibility.
+      # -----------------------------------------------------------------
+      - name: Set up pnpm + Node.js 22 (with dependency caching)
+        uses: pnpm/setup@v2
+        with:
+          runtime: node@22
+          cache: true
+          install: false
+
+      # -----------------------------------------------------------------
+      # 3. Install dependencies for every workspace (frontend, admin,
+      #    backend) from the committed lockfile. --frozen-lockfile makes
+      #    the build fail instead of silently drifting if package.json
+      #    and pnpm-lock.yaml ever get out of sync.
+      # -----------------------------------------------------------------
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # -----------------------------------------------------------------
+      # 4. Generate the Prisma client for the backend. Required before
+      #    typecheck/build/tests, since backend source imports types
+      #    (BookingStatus, AdminRole, etc.) that only exist once this
+      #    has run.
+      # -----------------------------------------------------------------
+      - name: Generate Prisma client
+        run: pnpm --filter backend exec prisma generate
+
+      # -----------------------------------------------------------------
+      # 5. Lint every app (frontend, admin, backend) via the turbo
+      #    pipeline. Fails the job immediately on any lint error.
+      # -----------------------------------------------------------------
+      - name: Run ESLint
+        run: pnpm lint
+
+      # -----------------------------------------------------------------
+      # 6. Type-check every app with `tsc --noEmit`. Catches type errors
+      #    that ESLint doesn't, before we spend time building.
+      # -----------------------------------------------------------------
+      - name: Run TypeScript type checking
+        run: pnpm typecheck
+
+      # -----------------------------------------------------------------
+      # 7. Build all three apps (frontend + admin Next.js apps, backend
+      #    Nest app). The Playwright step below runs against this build
+      #    output, not `next dev`, so CI exercises what actually ships.
+      # -----------------------------------------------------------------
+      - name: Build applications
+        run: pnpm build
+
+      # -----------------------------------------------------------------
+      # 8. Install just the Chromium browser (the only one configured in
+      #    playwright.config.ts) plus its OS-level dependencies.
+      # -----------------------------------------------------------------
+      - name: Install Playwright browsers
+        run: pnpm exec playwright install --with-deps chromium
+
+      # -----------------------------------------------------------------
+      # 9. Run the Playwright suite headlessly. GitHub Actions runners
+      #    set CI=true automatically, which playwright.config.ts uses to
+      #    enable retries, forbid .only, and cap workers to 1.
+      # -----------------------------------------------------------------
+      - name: Run Playwright tests
+        run: pnpm exec playwright test
+
+      # -----------------------------------------------------------------
+      # 10. Only if the run above failed, upload the HTML report so it
+      #     can be downloaded from the workflow run's Artifacts panel.
+      #     `if: failure()` skips this entirely on a green run.
+      # -----------------------------------------------------------------
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 7

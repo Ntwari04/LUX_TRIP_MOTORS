@@ -122,7 +122,7 @@ export default function AccountPage() {
     return (
       <div className="mx-auto max-w-2xl px-4 py-16 text-center">
         <p className="text-gray-600">
-          You don't have an account on this device yet.{' '}
+          You don&apos;t have an account on this device yet.{' '}
           <Link href="/cars" className="text-brand-700 underline">
             Browse cars
           </Link>{' '}
@@ -145,10 +145,10 @@ export default function AccountPage() {
       </div>
 
       <div className="mt-8 rounded-xl border border-gray-200 bg-white p-6">
-        <h2 className="font-semibold text-gray-900">Driver's license / ID</h2>
+        <h2 className="font-semibold text-gray-900">Driver&apos;s license / ID</h2>
         <p className="mt-1 text-sm text-gray-500">
-          Upload a photo of your driver's license or national ID. Our team verifies this before vehicle pickup —
-          it doesn't affect your ability to book or pay.
+          Upload a photo of your driver&apos;s license or national ID. Our team verifies this before vehicle pickup —
+          it doesn&apos;t affect your ability to book or pay.
         </p>
 
         {customer.idDocumentUrl && (

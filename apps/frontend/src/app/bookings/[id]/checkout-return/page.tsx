@@ -49,8 +49,8 @@ export default function CheckoutReturnPage() {
         <>
           <h1 className="text-xl font-semibold text-gray-900">Confirming your payment…</h1>
           <p className="mt-3 text-sm text-gray-600">
-            We're verifying your payment with the provider. This booking will confirm automatically as soon as
-            that's done — usually within a few seconds. You can also check back later from{' '}
+            We&apos;re verifying your payment with the provider. This booking will confirm automatically as soon as
+            that&apos;s done — usually within a few seconds. You can also check back later from{' '}
             <Link href="/bookings" className="text-brand-700 underline">
               My bookings
             </Link>
@@ -61,7 +61,7 @@ export default function CheckoutReturnPage() {
         <>
           <h1 className="text-xl font-semibold text-green-700">Booking confirmed!</h1>
           <p className="mt-3 text-sm text-gray-600">
-            Booking {booking.bookingRef} is confirmed. We've sent you a confirmation by SMS/email.
+            Booking {booking.bookingRef} is confirmed. We&apos;ve sent you a confirmation by SMS/email.
           </p>
           <Link
             href={`/bookings/${booking.id}`}

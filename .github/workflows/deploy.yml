@@ -1,0 +1,112 @@
+name: Deploy
+
+# ---------------------------------------------------------------------------
+# Trigger: run only after the "CI" workflow (ci.yml) completes on `main`.
+# `workflow_run` — rather than a second `push` trigger — guarantees deploy
+# can never run on code that CI hasn't already lint/typecheck/build/e2e
+# verified, without duplicating any of that work here.
+# ---------------------------------------------------------------------------
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+
+# Only one deploy in flight at a time — a second push landing mid-deploy
+# should wait its turn, not race the first one onto the same server.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy to DigitalOcean via SSH
+    runs-on: ubuntu-latest
+    # Belt-and-suspenders alongside the `branches: [main]` filter above:
+    # only proceed if the upstream CI run actually succeeded (not
+    # cancelled/failed) and really was for `main`.
+    if: >
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_branch == 'main'
+
+    steps:
+      # -----------------------------------------------------------------
+      # SSH into the DigitalOcean droplet and run the full deploy there:
+      # pull → sync secrets into .env files → install → migrate → build
+      # → restart under PM2. HOST/USERNAME/SSH_KEY authenticate the
+      # connection; the rest are runtime secrets synced onto the server.
+      # -----------------------------------------------------------------
+      - name: Deploy over SSH
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.HOST }}
+          username: ${{ secrets.USERNAME }}
+          key: ${{ secrets.SSH_KEY }}
+          # Forwarded into the remote shell as `export NAME="value"` so
+          # the script below can use them without ever echoing them into
+          # a log line.
+          envs: DATABASE_URL,NEXT_PUBLIC_SUPABASE_URL,NEXT_PUBLIC_SUPABASE_ANON_KEY,SUPABASE_SERVICE_ROLE_KEY,FLUTTERWAVE_SECRET_KEY,MTN_MOMO_API_KEY
+          script: |
+            # Exit on the first failing command — a partially-applied
+            # deploy (e.g. migrated but not built) is worse than one that
+            # stops early and leaves the previous PM2 processes running.
+            set -e
+
+            # Adjust this to wherever the repo is checked out on the
+            # droplet, or set an Actions repository variable named
+            # DEPLOY_PATH to override it without editing this file.
+            APP_DIR="${{ vars.DEPLOY_PATH || '/var/www/lux-trip-motors' }}"
+            cd "$APP_DIR"
+
+            echo "==> Pulling latest main"
+            git fetch origin main
+            git reset --hard origin/main
+
+            echo "==> Syncing secrets from GitHub into per-app .env files"
+            # Upserts KEY=VALUE into a .env file: replaces the line if the
+            # key is already present, appends it otherwise. Never touches
+            # any other key already set in that file (e.g. JWT secrets,
+            # Postmark/Africa's Talking config set up outside CI).
+            set_env_var() {
+              file="$1"; key="$2"; value="$3"
+              touch "$file"
+              if grep -q "^${key}=" "$file"; then
+                sed -i "s|^${key}=.*|${key}=${value}|" "$file"
+              else
+                echo "${key}=${value}" >> "$file"
+              fi
+            }
+
+            # Backend reads these at process start via @nestjs/config.
+            set_env_var apps/backend/.env DATABASE_URL "$DATABASE_URL"
+            set_env_var apps/backend/.env SUPABASE_SERVICE_ROLE_KEY "$SUPABASE_SERVICE_ROLE_KEY"
+            set_env_var apps/backend/.env FLUTTERWAVE_SECRET_KEY "$FLUTTERWAVE_SECRET_KEY"
+            set_env_var apps/backend/.env MTN_MOMO_API_KEY "$MTN_MOMO_API_KEY"
+
+            # NEXT_PUBLIC_* vars are inlined into the client bundle at
+            # build time, so both Next.js apps need them before `pnpm build`.
+            set_env_var apps/frontend/.env NEXT_PUBLIC_SUPABASE_URL "$NEXT_PUBLIC_SUPABASE_URL"
+            set_env_var apps/frontend/.env NEXT_PUBLIC_SUPABASE_ANON_KEY "$NEXT_PUBLIC_SUPABASE_ANON_KEY"
+            set_env_var apps/admin/.env NEXT_PUBLIC_SUPABASE_URL "$NEXT_PUBLIC_SUPABASE_URL"
+            set_env_var apps/admin/.env NEXT_PUBLIC_SUPABASE_ANON_KEY "$NEXT_PUBLIC_SUPABASE_ANON_KEY"
+
+            echo "==> Installing dependencies"
+            pnpm install --frozen-lockfile
+
+            echo "==> Generating Prisma client"
+            pnpm --filter backend exec prisma generate
+
+            echo "==> Running Prisma migrations"
+            pnpm --filter backend run prisma:deploy
+
+            echo "==> Building all apps"
+            pnpm build
+
+            echo "==> Restarting services with PM2"
+            # startOrReload: starts any process not yet running, does a
+            # zero-downtime graceful reload of any that already are.
+            pm2 startOrReload ecosystem.config.js --env production
+            pm2 save

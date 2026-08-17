@@ -1,0 +1,8 @@
+import { test, expect } from '@playwright/test';
+
+test('admin login page renders the sign-in form', async ({ page }) => {
+  await page.goto('/login');
+
+  await expect(page.getByRole('heading', { name: 'Lux Trip Motors admin' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
+});
