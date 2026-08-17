@@ -1,0 +1,605 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------- Enums ----------
+
+enum AdminRole {
+  SUPER_ADMIN
+  STAFF
+}
+
+enum VehicleStatus {
+  ACTIVE
+  MAINTENANCE
+  RETIRED
+}
+
+enum RentalType {
+  HOURLY
+  DAILY
+}
+
+enum BookingStatus {
+  PENDING_PAYMENT
+  CONFIRMED
+  ACTIVE
+  COMPLETED
+  CANCELLED
+}
+
+enum BookingSource {
+  CUSTOMER_ONLINE
+  ADMIN_MANUAL
+}
+
+enum DepositStatus {
+  NONE
+  HELD
+  RELEASED
+}
+
+enum PaymentPurpose {
+  RENTAL_CHARGE
+  DEPOSIT_HOLD
+  ADVANCE_PAYMENT
+  REMAINING_BALANCE
+}
+
+enum PaymentMethod {
+  MOMO
+  CARD
+  OTHER
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCESSFUL
+  FAILED
+  REFUNDED
+}
+
+enum IdVerificationStatus {
+  UNVERIFIED
+  VERIFIED
+  REJECTED
+}
+
+enum InspectionType {
+  CHECK_IN
+  CHECK_OUT
+}
+
+enum RefundStatus {
+  PENDING
+  SUCCESSFUL
+  FAILED
+}
+
+enum AddOnPricingType {
+  FLAT
+  PER_DAY
+}
+
+enum DataDeletionRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+// ---------- Core entities ----------
+
+model AdminUser {
+  id           String    @id @default(uuid())
+  fullName     String
+  email        String    @unique
+  passwordHash String
+  role         AdminRole @default(STAFF)
+  isActive     Boolean   @default(true)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  bookingsCreated        Booking[]             @relation("BookingCreatedByAdmin")
+  contractsSigned        Booking[]             @relation("ContractSignedByAdmin")
+  remainingBalancesCollected Booking[]         @relation("RemainingBalanceCollectedByAdmin")
+  idVerificationsHandled Customer[]            @relation("IdVerifiedByAdmin")
+  inspectionsPerformed   InspectionRecord[]     @relation("InspectionPerformedByAdmin")
+  refundsInitiated       Refund[]              @relation("RefundInitiatedByAdmin")
+  maintenanceLogsLogged  MaintenanceLog[]       @relation("MaintenanceLogPerformedByAdmin")
+  dataDeletionRequestsResolved DataDeletionRequest[] @relation("DataDeletionResolvedByAdmin")
+
+  @@map("admin_users")
+}
+
+model VehicleCategory {
+  id          String   @id @default(uuid())
+  name        String   @unique
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  vehicles         Vehicle[]
+  surgePricingRule SurgePricingRule?
+
+  @@map("vehicle_categories")
+}
+
+model Vehicle {
+  id            String          @id @default(uuid())
+  make          String
+  model         String
+  year          Int
+  plateNumber   String          @unique
+  categoryId    String
+  category      VehicleCategory @relation(fields: [categoryId], references: [id])
+  dailyRate     Decimal         @db.Decimal(12, 2)
+  hourlyRate    Decimal?        @db.Decimal(12, 2)
+  depositAmount Decimal         @default(0) @db.Decimal(12, 2)
+  currency      String          @default("RWF")
+  location      String
+  status        VehicleStatus   @default(ACTIVE)
+  description   String?
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+
+  /// Days between scheduled maintenance; null means no maintenance schedule is tracked for this vehicle.
+  maintenanceIntervalDays Int?
+  lastServiceAt           DateTime?
+
+  photos          VehiclePhoto[]
+  bookings        Booking[]
+  maintenanceLogs MaintenanceLog[]
+
+  @@index([status])
+  @@index([categoryId])
+  @@map("vehicles")
+}
+
+model VehiclePhoto {
+  id        String   @id @default(uuid())
+  vehicleId String
+  vehicle   Vehicle  @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  url       String
+  position  Int      @default(0)
+  createdAt DateTime @default(now())
+
+  @@index([vehicleId])
+  @@map("vehicle_photos")
+}
+
+model Customer {
+  id              String   @id @default(uuid())
+  fullName        String
+  email           String?  @unique
+  phone           String   @unique
+  passwordHash    String?
+  isPhoneVerified Boolean  @default(false)
+  isEmailVerified Boolean  @default(false)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  idDocumentUrl        String?
+  idVerificationStatus IdVerificationStatus @default(UNVERIFIED)
+  idVerifiedByAdminId  String?
+  idVerifiedByAdmin    AdminUser?           @relation("IdVerifiedByAdmin", fields: [idVerifiedByAdminId], references: [id])
+  idVerifiedAt         DateTime?
+  idRejectionReason    String?
+
+  referralCode        String    @unique
+  referredByCustomerId String?
+  referredBy          Customer? @relation("CustomerReferrals", fields: [referredByCustomerId], references: [id])
+  referrals           Customer[] @relation("CustomerReferrals")
+  loyaltyPointsBalance Int      @default(0)
+
+  /// Signup consent to the terms/privacy policy in effect at the time (consentVersion).
+  consentAcceptedAt DateTime?
+  consentVersion    String?
+  /// Set true once a data-deletion request is approved; PII is anonymized in place (never hard-deleted,
+  /// since Booking/Payment financial records must be retained) and this permanently blocks login.
+  isDeleted         Boolean   @default(false)
+
+  bookings                  Booking[]
+  loyaltyLedgerEntries      LoyaltyPointsLedger[]
+  referralRewardsAsReferrer ReferralReward[]      @relation("ReferralRewardsGiven")
+  referralRewardAsReferee   ReferralReward?       @relation("ReferralRewardsReceived")
+  fraudFlags                FraudFlag[]
+  dataDeletionRequests      DataDeletionRequest[]
+
+  @@map("customers")
+}
+
+model Booking {
+  id               String        @id @default(uuid())
+  bookingRef       String        @unique
+  vehicleId        String
+  vehicle          Vehicle       @relation(fields: [vehicleId], references: [id])
+  customerId       String
+  customer         Customer      @relation(fields: [customerId], references: [id])
+  source           BookingSource @default(CUSTOMER_ONLINE)
+  createdByAdminId String?
+  createdByAdmin   AdminUser?    @relation("BookingCreatedByAdmin", fields: [createdByAdminId], references: [id])
+
+  rentalType     RentalType
+  startAt        DateTime
+  endAt          DateTime
+  pickupLocation String
+  returnLocation String
+
+  /// Whoever is actually driving/renting the car for this specific trip — captured on every
+  /// booking since it can differ from the account holder (e.g. booking on a family member's
+  /// behalf). Pre-filled from the customer's account but editable at booking time.
+  driverFullName String
+  driverPhone    String
+
+  status          BookingStatus @default(PENDING_PAYMENT)
+  paymentDeadline DateTime
+  rentalAmount    Decimal       @db.Decimal(12, 2)
+  depositAmount   Decimal       @default(0) @db.Decimal(12, 2)
+  totalAmount     Decimal       @db.Decimal(12, 2)
+  currency        String        @default("RWF")
+  depositStatus   DepositStatus @default(NONE)
+
+  /// Portion of the rental fee charged online at booking time (a snapshotted percentage of
+  /// AdvancePaymentSettings, so later changes to the percentage never alter an existing booking).
+  /// The rest of the total — remaining rental balance plus the security deposit — is collected
+  /// in person at pickup rather than online.
+  advanceAmount              Decimal    @db.Decimal(12, 2)
+  remainingBalanceAmount     Decimal    @db.Decimal(12, 2)
+  remainingBalanceCollectedAt DateTime?
+  remainingBalanceCollectedByAdminId String?
+  remainingBalanceCollectedByAdmin   AdminUser? @relation("RemainingBalanceCollectedByAdmin", fields: [remainingBalanceCollectedByAdminId], references: [id])
+
+  couponId                 String?
+  coupon                   Coupon? @relation(fields: [couponId], references: [id])
+  couponDiscountAmount     Decimal @default(0) @db.Decimal(12, 2)
+  longRentalDiscountAmount Decimal @default(0) @db.Decimal(12, 2)
+
+  addOnsAmount                   Decimal @default(0) @db.Decimal(12, 2)
+  pointsRedeemed                  Int     @default(0)
+  pointsRedemptionDiscountAmount Decimal @default(0) @db.Decimal(12, 2)
+  pointsEarned                    Int     @default(0)
+
+  contractSigned          Boolean    @default(false)
+  contractSignedAt        DateTime?
+  contractSignedByAdminId String?
+  contractSignedByAdmin   AdminUser? @relation("ContractSignedByAdmin", fields: [contractSignedByAdminId], references: [id])
+
+  pickupReminderSentAt DateTime?
+  returnReminderSentAt DateTime?
+
+  cancelledAt      DateTime?
+  cancellationNote String?
+
+  /// Set true by a velocity-check fraud signal at creation time — informational only, never
+  /// blocks the booking itself. Surfaced to admin for manual review.
+  flaggedForReview Boolean @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  payments             Payment[]
+  inspectionRecords    InspectionRecord[]
+  bookingAddOns        BookingAddOn[]
+  loyaltyLedgerEntries LoyaltyPointsLedger[]
+  fraudFlags           FraudFlag[]
+
+  @@index([vehicleId, status])
+  @@index([customerId])
+  @@index([status, paymentDeadline])
+  @@map("bookings")
+}
+
+model Payment {
+  id                    String         @id @default(uuid())
+  bookingId             String
+  booking               Booking        @relation(fields: [bookingId], references: [id])
+  purpose               PaymentPurpose
+  method                PaymentMethod  @default(OTHER)
+  amount                Decimal        @db.Decimal(12, 2)
+  currency              String         @default("RWF")
+  status                PaymentStatus  @default(PENDING)
+  providerTxRef         String         @unique
+  providerTransactionId String?
+  rawWebhookPayload     Json?
+  failureReason         String?
+  createdAt             DateTime       @default(now())
+  updatedAt             DateTime       @updatedAt
+
+  refunds Refund[]
+
+  @@index([bookingId])
+  @@index([status])
+  @@map("payments")
+}
+
+// ---------- Phase 2 entities ----------
+
+model Coupon {
+  id         String    @id @default(uuid())
+  code       String    @unique
+  percentOff Int
+  maxUses    Int?
+  usedCount  Int       @default(0)
+  expiresAt  DateTime?
+  isActive   Boolean   @default(true)
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  bookings Booking[]
+
+  @@map("coupons")
+}
+
+model LongRentalDiscountTier {
+  id         String  @id @default(uuid())
+  minDays    Int     @unique
+  percentOff Int
+  isActive   Boolean @default(true)
+
+  @@map("long_rental_discount_tiers")
+}
+
+/// Overrides a vehicle's (or an entire category's) daily rate for a date window — e.g. holiday-season pricing.
+model PricingRule {
+  id         String   @id @default(uuid())
+  vehicleId  String?
+  categoryId String?
+  startDate  DateTime
+  endDate    DateTime
+  dailyRate  Decimal  @db.Decimal(12, 2)
+  createdAt  DateTime @default(now())
+
+  @@index([vehicleId])
+  @@index([categoryId])
+  @@map("pricing_rules")
+}
+
+model InspectionChecklistItem {
+  id        String  @id @default(uuid())
+  label     String
+  sortOrder Int     @default(0)
+  isActive  Boolean @default(true)
+
+  @@map("inspection_checklist_items")
+}
+
+model InspectionRecord {
+  id                 String         @id @default(uuid())
+  bookingId          String
+  booking            Booking        @relation(fields: [bookingId], references: [id])
+  type               InspectionType
+  performedByAdminId String
+  performedByAdmin   AdminUser      @relation("InspectionPerformedByAdmin", fields: [performedByAdminId], references: [id])
+  odometerReading    Int?
+  fuelLevelPercent   Int?
+  notes              String?
+  /// Snapshot of checklist items + status/notes at the time of inspection, so later edits to the template don't rewrite history.
+  items              Json
+  createdAt          DateTime       @default(now())
+
+  photos InspectionPhoto[]
+
+  @@index([bookingId])
+  @@map("inspection_records")
+}
+
+model InspectionPhoto {
+  id                 String           @id @default(uuid())
+  inspectionRecordId String
+  inspectionRecord   InspectionRecord @relation(fields: [inspectionRecordId], references: [id], onDelete: Cascade)
+  url                String
+  createdAt          DateTime         @default(now())
+
+  @@index([inspectionRecordId])
+  @@map("inspection_photos")
+}
+
+model Refund {
+  id                      String       @id @default(uuid())
+  paymentId               String
+  payment                 Payment      @relation(fields: [paymentId], references: [id])
+  amount                  Decimal      @db.Decimal(12, 2)
+  currency                String       @default("RWF")
+  status                  RefundStatus @default(PENDING)
+  providerRefundReference String?
+  reason                  String?
+  /// Null means the refund was triggered automatically by the cancellation policy, not by an admin.
+  initiatedByAdminId      String?
+  initiatedByAdmin        AdminUser?   @relation("RefundInitiatedByAdmin", fields: [initiatedByAdminId], references: [id])
+  failureReason           String?
+  createdAt               DateTime     @default(now())
+  updatedAt               DateTime     @updatedAt
+
+  @@index([paymentId])
+  @@map("refunds")
+}
+
+// ---------- Phase 3 entities ----------
+
+model MaintenanceLog {
+  id                 String     @id @default(uuid())
+  vehicleId          String
+  vehicle            Vehicle    @relation(fields: [vehicleId], references: [id])
+  performedAt        DateTime
+  notes              String?
+  cost               Decimal?   @db.Decimal(12, 2)
+  performedByAdminId String?
+  performedByAdmin   AdminUser? @relation("MaintenanceLogPerformedByAdmin", fields: [performedByAdminId], references: [id])
+  createdAt          DateTime   @default(now())
+
+  @@index([vehicleId])
+  @@map("maintenance_logs")
+}
+
+/// One active surge rule per category. When the category's near-term booking utilization crosses
+/// thresholdPercent, new bookings for vehicles in that category are priced with surgePercent added
+/// on top of whatever daily rate otherwise applies (base or seasonal).
+model SurgePricingRule {
+  id               String          @id @default(uuid())
+  categoryId       String          @unique
+  category         VehicleCategory @relation(fields: [categoryId], references: [id])
+  thresholdPercent Int
+  surgePercent     Int
+  windowDays       Int             @default(7)
+  isActive         Boolean         @default(true)
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  @@map("surge_pricing_rules")
+}
+
+/// Singleton row (fixed id "singleton") holding the admin-configurable loyalty program parameters.
+model LoyaltySettings {
+  id                     String   @id @default("singleton")
+  currencyPerPointEarned Decimal  @default(1000) @db.Decimal(12, 2)
+  pointRedemptionValue   Decimal  @default(10) @db.Decimal(12, 2)
+  referralBonusPoints    Int      @default(50)
+  updatedAt              DateTime @updatedAt
+
+  @@map("loyalty_settings")
+}
+
+/// Singleton row (fixed id "singleton") holding the admin-configurable advance-payment percentage —
+/// the portion of the rental fee charged online at booking time, with the rest due at pickup.
+model AdvancePaymentSettings {
+  id         String   @id @default("singleton")
+  percent    Decimal  @default(30) @db.Decimal(5, 2)
+  updatedAt  DateTime @updatedAt
+
+  @@map("advance_payment_settings")
+}
+
+/// Append-only audit trail of loyalty point movements; Customer.loyaltyPointsBalance is a
+/// denormalized cache kept in sync with this ledger inside the same transaction as each entry.
+model LoyaltyPointsLedger {
+  id         String   @id @default(uuid())
+  customerId String
+  customer   Customer @relation(fields: [customerId], references: [id])
+  bookingId  String?
+  booking    Booking? @relation(fields: [bookingId], references: [id])
+  points     Int
+  reason     String
+  createdAt  DateTime @default(now())
+
+  @@index([customerId])
+  @@map("loyalty_points_ledger")
+}
+
+/// Records that a referral bonus has been paid out for a given referee, keyed uniquely by
+/// refereeCustomerId so the bonus can never be awarded more than once for the same referee.
+model ReferralReward {
+  id                      String   @id @default(uuid())
+  referrerCustomerId      String
+  referrerCustomer        Customer @relation("ReferralRewardsGiven", fields: [referrerCustomerId], references: [id])
+  refereeCustomerId       String   @unique
+  refereeCustomer         Customer @relation("ReferralRewardsReceived", fields: [refereeCustomerId], references: [id])
+  triggeringBookingId     String   @unique
+  pointsAwardedToReferrer Int
+  pointsAwardedToReferee  Int
+  createdAt               DateTime @default(now())
+
+  @@map("referral_rewards")
+}
+
+model AddOn {
+  id          String           @id @default(uuid())
+  name        String           @unique
+  pricingType AddOnPricingType
+  amount      Decimal          @db.Decimal(12, 2)
+  isActive    Boolean          @default(true)
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  bookingAddOns BookingAddOn[]
+
+  @@map("add_ons")
+}
+
+/// Snapshots the add-on's name/pricing at the time of booking, so later edits to the AddOn
+/// catalog (price changes, deactivation) never rewrite historical booking totals.
+model BookingAddOn {
+  id                  String           @id @default(uuid())
+  bookingId           String
+  booking             Booking          @relation(fields: [bookingId], references: [id])
+  addOnId             String
+  addOn               AddOn            @relation(fields: [addOnId], references: [id])
+  nameSnapshot        String
+  pricingTypeSnapshot AddOnPricingType
+  unitAmountSnapshot  Decimal          @db.Decimal(12, 2)
+  quantity            Int              @default(1)
+  totalAmount         Decimal          @db.Decimal(12, 2)
+  createdAt           DateTime         @default(now())
+
+  @@index([bookingId])
+  @@map("booking_add_ons")
+}
+
+
+// ---------- Phase 4 entities ----------
+
+/// Admin-configurable display exchange rates for showing an estimated price in a customer's
+/// preferred currency. This is display-only scaffolding, not a real multi-country payment rail:
+/// checkout always charges in the vehicle's actual currency (RWF in practice) via Flutterwave.
+model CurrencyExchangeRate {
+  id           String   @id @default(uuid())
+  currencyCode String   @unique
+  /// How many RWF equal 1 unit of this currency (e.g. 1300 if 1 USD = 1300 RWF).
+  rwfPerUnit   Decimal  @db.Decimal(12, 4)
+  isActive     Boolean  @default(true)
+  updatedAt    DateTime @updatedAt
+
+  @@map("currency_exchange_rates")
+}
+
+/// Admin-configurable thresholds for velocity-based fraud detection. Singleton row (fixed id "singleton").
+model FraudSettings {
+  id                          String   @id @default("singleton")
+  maxBookingAttemptsPerWindow Int      @default(5)
+  bookingWindowMinutes        Int      @default(60)
+  maxFailedPaymentsPerWindow  Int      @default(3)
+  failedPaymentWindowMinutes  Int      @default(60)
+  updatedAt                   DateTime @updatedAt
+
+  @@map("fraud_settings")
+}
+
+/// A detected velocity-check signal (too many booking attempts or failed payments in a short
+/// window). Informational/audit only — never blocks the triggering action; it just flags the
+/// booking (Booking.flaggedForReview) for admin review.
+model FraudFlag {
+  id         String   @id @default(uuid())
+  customerId String
+  customer   Customer @relation(fields: [customerId], references: [id])
+  bookingId  String?
+  booking    Booking? @relation(fields: [bookingId], references: [id])
+  reason     String
+  sourceIp   String?
+  createdAt  DateTime @default(now())
+
+  @@index([customerId])
+  @@index([bookingId])
+  @@map("fraud_flags")
+}
+
+/// Customer-initiated "right to erasure" request. Approval anonymizes the Customer row's PII in
+/// place (never hard-deletes) so historical Booking/Payment financial records remain intact for
+/// legal/accounting retention requirements, and permanently blocks that account from logging in.
+model DataDeletionRequest {
+  id                String                    @id @default(uuid())
+  customerId        String
+  customer          Customer                  @relation(fields: [customerId], references: [id])
+  status            DataDeletionRequestStatus @default(PENDING)
+  requestedAt       DateTime                  @default(now())
+  resolvedAt        DateTime?
+  resolvedByAdminId String?
+  resolvedByAdmin   AdminUser?                @relation("DataDeletionResolvedByAdmin", fields: [resolvedByAdminId], references: [id])
+  adminNote         String?
+
+  @@index([customerId])
+  @@map("data_deletion_requests")
+}
